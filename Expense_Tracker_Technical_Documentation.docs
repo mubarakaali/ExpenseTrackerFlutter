@@ -1,0 +1,580 @@
+# Expense Tracker Flutter Application — Complete Technical Documentation (Code-Level)
+
+This document is written for beginners. Each section shows **real code from this project**, then explains **what it does** and **why we use it**.
+
+---
+
+## 1. Introduction
+
+### 1.1 What this app does
+- Records expenses (name, amount, date, category).
+- Shows totals for today / this week / this month.
+- Shows charts (category pie chart, weekly or monthly trend).
+- Saves everything on the device using **SQLite** (no internet API in this project).
+
+### 1.2 How to read this document
+- Read the **snippet** first (even if you do not understand every line).
+- Read **What it does** (behavior).
+- Read **Why we use it** (the reason behind the pattern).
+
+---
+
+## 2. App entry — `main()` and `runApp`
+
+**File:** `lib/main.dart`
+
+```dart
+import 'package:flutter/cupertino.dart';
+
+import 'app.dart';
+
+void main() {
+  runApp(const SmartExpenseTrackerApp());
+}
+```
+
+**What it does**
+- `main()` is the first function Dart runs when the app starts.
+- `runApp(...)` tells Flutter which widget is the **root** of the whole UI tree.
+
+**Why we use it**
+- Flutter needs exactly one root widget. Everything else builds **under** it.
+- `const SmartExpenseTrackerApp()` is efficient: Flutter can reuse the same instance when possible.
+
+---
+
+## 3. Root widget — `MaterialApp` and themes
+
+**File:** `lib/app.dart`
+
+```dart
+class SmartExpenseTrackerApp extends StatelessWidget {
+  const SmartExpenseTrackerApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Smart Expense Tracker',
+      debugShowCheckedModeBanner: false,
+      themeMode: ThemeMode.system,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
+      ),
+      darkTheme: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.indigo,
+          brightness: Brightness.dark,
+        ),
+      ),
+      home: const SmartExpenseShell(),
+    );
+  }
+}
+```
+
+**What it does**
+- `StatelessWidget`: this widget has **no internal mutable state**; it only describes how to build UI once from configuration.
+- `MaterialApp`: provides Material Design, routing, themes, and accessibility basics.
+- `themeMode: ThemeMode.system`: light/dark follows the phone setting.
+- `home:` sets the first screen users see — here `SmartExpenseShell`.
+
+**Why we use it**
+- `MaterialApp` is the standard shell for Android-style Material UIs in Flutter.
+- Putting themes here means **all screens** can read colors/text styles from `Theme.of(context)` for a consistent look.
+
+---
+
+## 4. Where “app state” lives — the shell
+
+**File:** `lib/app.dart`
+
+```dart
+class SmartExpenseShell extends StatefulWidget {
+  const SmartExpenseShell({super.key});
+
+  @override
+  State<SmartExpenseShell> createState() => _SmartExpenseShellState();
+}
+
+class _SmartExpenseShellState extends State<SmartExpenseShell> {
+  final ExpenseDatabase _database = ExpenseDatabase.instance;
+
+  bool _isLoading = true;
+  int _currentTabIndex = 0;
+  List<Expense> _expenses = <Expense>[];
+```
+
+**What it does**
+- `StatefulWidget` + `State` class: this part of the app **can change over time** (loading flag, tab index, expense list).
+- `_database`: one shared database helper (singleton — see database section).
+- `_isLoading`: shows a spinner until data is ready.
+- `_currentTabIndex`: remembers which bottom tab is selected.
+- `_expenses`: the **single source of truth** for the list shown on Home and Reports.
+
+**Why we use it**
+- Beginner apps often keep shared lists in a parent widget so **child screens stay simple** (they receive data through constructors).
+- This avoids adding Provider/Riverpod/Bloc until the app grows.
+
+---
+
+## 5. Loading data when the screen first appears — `initState`
+
+**File:** `lib/app.dart`
+
+```dart
+  @override
+  void initState() {
+    super.initState();
+    _loadExpenses();
+  }
+
+  Future<void> _loadExpenses() async {
+    setState(() {
+      _isLoading = true;
+    });
+
+    await _database.seedSampleDataIfEmpty();
+    final List<Expense> items = await _database.getAllExpenses();
+
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _expenses = items;
+      _isLoading = false;
+    });
+  }
+```
+
+**What it does**
+- `initState` runs **once** when the state object is created — a good place to start async work like DB reads.
+- `_loadExpenses`:
+  - sets loading to true and rebuilds (user sees progress indicator),
+  - optionally seeds demo rows if DB is empty,
+  - reads all expenses,
+  - checks `mounted` (widget still on screen?) after `await`,
+  - stores the list and turns loading off.
+
+**Why we use it**
+- Database work is **async**; we must `await` it instead of blocking the UI thread.
+- `if (!mounted) return;` prevents calling `setState` after the user already left this screen (avoids crashes / warnings).
+
+---
+
+## 6. Opening the Add/Edit screen and getting a result back
+
+**File:** `lib/app.dart`
+
+```dart
+  Future<void> _openAddExpenseFromTab() async {
+    final Expense? created = await Navigator.of(context).push<Expense>(
+      MaterialPageRoute<Expense>(
+        builder: (_) => const AddExpenseScreen(),
+      ),
+    );
+
+    if (created == null) {
+      return;
+    }
+
+    await _database.insertExpense(created);
+    await _loadExpenses();
+
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _currentTabIndex = 0;
+    });
+  }
+```
+
+**What it does**
+- `Navigator.push` opens a **new route** (a new screen on top of the stack).
+- `await` waits until that route closes.
+- The new screen can return a value when it closes — here an `Expense?`.
+- If the user cancels, the result is `null`, so we do nothing.
+- If we get an `Expense`, we **insert** into SQLite and **reload** the list so Home/Reports update.
+
+**Why we use it**
+- This pattern is very common: **push a form screen → pop with a result → parent saves to DB**.
+- Typing the route as `push<Expense>` makes it clear what you expect back.
+
+**Edit flow (same idea, different DB call)**
+
+```dart
+  Future<void> _editExpense(Expense expense) async {
+    final Expense? updated = await Navigator.of(context).push<Expense>(
+      MaterialPageRoute<Expense>(
+        builder: (_) => AddExpenseScreen(initialExpense: expense),
+      ),
+    );
+
+    if (updated == null) {
+      return;
+    }
+
+    await _database.updateExpense(updated);
+    await _loadExpenses();
+  }
+```
+
+**What it does**
+- Passes `initialExpense` so the form can pre-fill fields and keep the same `id` for SQLite `UPDATE`.
+
+**Why we use it**
+- One screen (`AddExpenseScreen`) handles **both** create and edit — less duplicate UI code.
+
+---
+
+## 7. Bottom navigation + showing two tabs without losing scroll position
+
+**File:** `lib/app.dart` (simplified from `build`)
+
+```dart
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : IndexedStack(
+              index: _currentTabIndex == 1 ? 0 : _currentTabIndex,
+              children: <Widget>[
+                HomeScreen(
+                  expenses: _expenses,
+                  onEdit: _editExpense,
+                  onDelete: _deleteExpense,
+                ),
+                const SizedBox.shrink(),
+                ReportsScreen(expenses: _expenses),
+              ],
+            ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _currentTabIndex,
+        destinations: const <Widget>[
+          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'Home'),
+          NavigationDestination(icon: Icon(Icons.add_circle_outline_rounded), selectedIcon: Icon(Icons.add_circle_rounded), label: 'Add Expense'),
+          NavigationDestination(icon: Icon(Icons.bar_chart_outlined), selectedIcon: Icon(Icons.bar_chart_rounded), label: 'Reports'),
+        ],
+        onDestinationSelected: _onTabTapped,
+      ),
+```
+
+**What it does**
+- `IndexedStack` keeps **all its children in the tree** but only **shows one by `index`**. That means when you switch Home ↔ Reports, widgets are not destroyed, so scroll position feels stable.
+- Middle tab “Add Expense” is special: tapping it opens a route (see `_onTabTapped`), not a permanent body page — the `IndexedStack` index logic avoids showing an empty middle child.
+
+**Why we use it**
+- `IndexedStack` vs `PageView`: good when you have a **small number** of tabs and want to preserve state cheaply.
+- `NavigationBar` is the Material 3 bottom bar pattern.
+
+---
+
+## 8. Model — enum + extension for UI metadata
+
+**File:** `lib/models/expense.dart`
+
+```dart
+enum ExpenseCategory { food, travel, shopping, bills, other }
+
+extension ExpenseCategoryX on ExpenseCategory {
+  String get label {
+    switch (this) {
+      case ExpenseCategory.food:
+        return 'Food';
+      // ...
+    }
+  }
+
+  IconData get icon { /* ... */ }
+
+  Color get color { /* ... */ }
+}
+```
+
+**What it does**
+- `enum`: a fixed list of category values stored in code and in the DB as **strings** (`category.name`).
+- `extension`: adds extra getters (`label`, `icon`, `color`) **without** putting UI code inside the enum itself.
+
+**Why we use it**
+- One place controls how each category **looks** in lists and charts.
+- If you rename display text, you often change only the extension — not every screen.
+
+---
+
+## 9. Model — `Expense`, maps, and SQLite
+
+**File:** `lib/models/expense.dart`
+
+```dart
+class Expense {
+  Expense({
+    this.id,
+    required this.name,
+    required this.amount,
+    required this.date,
+    required this.category,
+  });
+
+  final int? id;
+  final String name;
+  final double amount;
+  final DateTime date;
+  final ExpenseCategory category;
+
+  Map<String, Object?> toMap() {
+    return <String, Object?>{
+      'id': id,
+      'name': name,
+      'amount': amount,
+      'date': date.toIso8601String(),
+      'category': category.name,
+    };
+  }
+
+  factory Expense.fromMap(Map<String, Object?> map) {
+    return Expense(
+      id: map['id'] as int?,
+      name: map['name'] as String,
+      amount: (map['amount'] as num).toDouble(),
+      date: DateTime.parse(map['date'] as String),
+      category: ExpenseCategory.values.byName(map['category'] as String),
+    );
+  }
+}
+```
+
+**What it does**
+- `toMap()` converts the object into a **Map** that matches SQLite column names/types.
+- `fromMap()` rebuilds an `Expense` from a database row (`sqflite` returns `Map`s).
+- `id` is nullable because **new** expenses do not have an ID until SQLite assigns one.
+
+**Why we use it**
+- SQLite does not store Dart objects directly — it stores rows. Maps are the bridge.
+- `DateTime.toIso8601String()` gives a stable string format for dates.
+
+---
+
+## 10. Data layer — singleton database + opening SQLite
+
+**File:** `lib/data/expense_database.dart`
+
+```dart
+class ExpenseDatabase {
+  ExpenseDatabase._();
+
+  static final ExpenseDatabase instance = ExpenseDatabase._();
+  static Database? _database;
+
+  Future<Database> get database async {
+    if (_database != null) {
+      return _database!;
+    }
+
+    final String dbPath = await getDatabasesPath();
+    final String fullPath = p.join(dbPath, 'smart_expense_tracker.db');
+
+    _database = await openDatabase(
+      fullPath,
+      version: 1,
+      onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE expenses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            amount REAL NOT NULL,
+            date TEXT NOT NULL,
+            category TEXT NOT NULL
+          )
+        ''');
+      },
+    );
+
+    return _database!;
+  }
+```
+
+**What it does**
+- Private constructor `ExpenseDatabase._()` + `instance` = **singleton** (one DB helper for the whole app).
+- `database` getter opens the file once and caches it in `_database`.
+- `onCreate` runs SQL to create the `expenses` table the first time.
+
+**Why we use it**
+- Opening a database has a cost; caching avoids reopening on every call.
+- Keeping SQL in one class prevents scattering queries across UI files.
+
+---
+
+## 11. Data layer — insert and why `id` is removed
+
+**File:** `lib/data/expense_database.dart`
+
+```dart
+  Future<int> insertExpense(Expense expense) async {
+    final Database db = await database;
+    return db.insert('expenses', expense.toMap()..remove('id'));
+  }
+```
+
+**What it does**
+- Inserts a row into `expenses`.
+- `..remove('id')` uses Dart’s cascade: copy the map, remove `id`, pass to insert.
+
+**Why we use it**
+- For new rows, SQLite should generate `id` using `AUTOINCREMENT`. If you send `id: null` or omit `id`, SQLite fills it in.
+
+---
+
+## 12. Add/Edit screen — controllers, dispose, and validation
+
+**File:** `lib/screens/add_expense_screen.dart`
+
+```dart
+class _AddExpenseScreenState extends State<AddExpenseScreen> {
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameController;
+  late final TextEditingController _amountController;
+
+  @override
+  void initState() {
+    super.initState();
+    final Expense? initial = widget.initialExpense;
+    _nameController = TextEditingController(text: initial?.name ?? '');
+    _amountController = TextEditingController(
+      text: initial?.amount.toStringAsFixed(2) ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _amountController.dispose();
+    super.dispose();
+  }
+
+  void _saveExpense() {
+    if (!_formKey.currentState!.validate()) {
+      return;
+    }
+
+    final Expense expense = Expense(
+      id: widget.initialExpense?.id,
+      name: _nameController.text.trim(),
+      amount: double.parse(_amountController.text.trim()),
+      date: _selectedDate,
+      category: _selectedCategory,
+    );
+
+    Navigator.of(context).pop(expense);
+  }
+```
+
+**What it does**
+- `TextEditingController` holds text field values in code (needed for validation and saving).
+- `initState` pre-fills controllers when editing.
+- `dispose` releases controllers (important to avoid memory leaks).
+- `Form` + `validator` functions ensure the user typed valid data before saving.
+- `Navigator.pop(expense)` returns the new/edited object to whoever opened this screen.
+
+**Why we use it**
+- Flutter text fields are not simple strings — controllers are the standard pattern.
+- Returning data with `pop` keeps the database logic in the parent (`SmartExpenseShell`), not inside the form screen.
+
+---
+
+## 13. Home screen — computing totals (pure Dart logic in UI)
+
+**File:** `lib/screens/home_screen.dart`
+
+```dart
+    final double todayTotal = expenses
+        .where((Expense e) => _isSameDate(e.date, now))
+        .fold(0, (double sum, Expense e) => sum + e.amount);
+```
+
+**What it does**
+- `where` filters expenses to “today”.
+- `fold` sums `amount` values into one `double`.
+
+**Why we use it**
+- This is **business-ish** logic, but small enough to live in the widget for a learning project. In larger apps you might move it to a separate class or test it in unit tests.
+
+---
+
+## 14. Reusable list row — callbacks instead of direct DB calls
+
+**File:** `lib/widgets/expense_list_item.dart` (concept)
+
+```dart
+class ExpenseListItem extends StatelessWidget {
+  const ExpenseListItem({
+    super.key,
+    required this.expense,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final Expense expense;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+```
+
+**What it does**
+- The widget displays one expense.
+- It does **not** call SQLite. It calls `onEdit` / `onDelete` provided by the parent.
+
+**Why we use it**
+- This is **separation of concerns**: list item handles layout; parent decides what “edit/delete” means (navigation + DB).
+
+---
+
+## 15. State management summary (this project)
+
+**What we use:** `setState` inside:
+- `SmartExpenseShell` for global list + loading + tab index
+- `AddExpenseScreen` for form fields/date/category
+- `ReportsScreen` for weekly/monthly toggle
+
+**Why:** smallest mental model for beginners; easy to trace updates.
+
+**Rule of thumb:** call `setState` only when you change fields that should **rebuild the UI**.
+
+---
+
+## 16. Navigation summary
+
+| Action | Code idea |
+|--------|-----------|
+| Open screen | `Navigator.push(MaterialPageRoute(...))` |
+| Close and return data | `Navigator.pop(value)` |
+| Receive data | `final x = await Navigator.push<Type>(...)` |
+
+---
+
+## 17. Project folder map (quick reference)
+
+```text
+lib/
+  main.dart                 Entry: runApp
+  app.dart                  MaterialApp + SmartExpenseShell (main state)
+  models/expense.dart       Expense + ExpenseCategory
+  data/expense_database.dart SQLite CRUD
+  screens/                  Full pages
+  widgets/                  Smaller reusable UI pieces
+```
+
+---
+
+## 18. Best practices highlighted in this codebase
+
+- Keep SQLite access in one class (`ExpenseDatabase`).
+- Prefer **one coordinator** (`SmartExpenseShell`) for shared list state in small apps.
+- Always `dispose` controllers you create.
+- After `await`, check `mounted` before `setState` in async UI code.
+- Use `toMap` / `fromMap` so DB changes do not break the whole app at once.
+
+---
+
+Document file: `Expense_Tracker_Technical_Documentation.docs`  
+Format: plain text / markdown-friendly (open in any editor; copy to Word if needed).
